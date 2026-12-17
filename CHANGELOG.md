@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - Faces are detected on a copy of the frame at most 640 pixels wide, then recognised at full
   resolution. On a Reachy Mini Wireless this halves the time per frame (about 0.75 s to 0.37 s), so
