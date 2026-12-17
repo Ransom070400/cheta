@@ -10,7 +10,7 @@
   recognised too, so call the new `verify_live(person)` before sharing anything private. Enrolment
   still needs the head turn.
 - `Identity(interval_s=...)` sets the pause between background looks, to save CPU.
-- Without liveness, `who_is_here()` looks for up to a second instead of at a single frame.
+- Without liveness, `who_is_here()` takes a fresh look for up to two seconds instead of one frame.
 
 ## 0.2.0
 

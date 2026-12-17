@@ -47,6 +47,7 @@ LOOP_INTERVAL_S = 0.1
 VOICE_CHUNK_S = 2.0  # background listener: record this much per step
 VOICE_BUFFER_S = 4.0  # ... and identify from the most recent this many seconds
 VOICE_TTL_S = 8.0  # voice evidence older than this is ignored
+SNAPSHOT_FRESH_LOOK_S = 2.0  # about four looks on a Raspberry Pi
 SNAPSHOT_NO_FACE_S = 1.0  # one-shot who_is_here gives up if no known face appears by then
 PROMPT_EVERY_S = 10.0
 VERIFY_TIMEOUT_S = 15.0
@@ -386,8 +387,9 @@ class Identity:
     def _snapshot(self) -> Person | None:
         """One-shot recognition: look until a live, known face is confirmed or time runs out.
 
-        It gives up after ``SNAPSHOT_NO_FACE_S`` if no known face appears, or, with liveness, after
-        the liveness window if a known face never turns its head (which is what a photo does).
+        Without liveness it gives up after ``SNAPSHOT_FRESH_LOOK_S``. With liveness it gives up
+        after ``SNAPSHOT_NO_FACE_S`` if no known face appears, or after the liveness window if a
+        known face never turns its head (which is what a photo does).
         """
         start = time.monotonic()
         seen_known = False
@@ -398,7 +400,10 @@ class Identity:
             if person is not None:
                 return person
             seen_known = seen_known or self._face_evidence(obs) is not None
-            limit = self._live.window_s if seen_known else SNAPSHOT_NO_FACE_S
+            if not self.recognize_liveness:
+                limit = SNAPSHOT_FRESH_LOOK_S
+            else:
+                limit = self._live.window_s if seen_known else SNAPSHOT_NO_FACE_S
             if now - start > limit:
                 return None
 
@@ -418,21 +423,24 @@ class Identity:
 
         While ``start()`` is running this returns the person currently tracked. Otherwise it
         watches the camera for a moment; with liveness on, the person must turn their head, so
-        a call can take a few seconds. With ``recognize_liveness=False`` it never waits for a head
-        turn, so a photo can be recognised too: call ``verify_live`` before trusting the answer.
+        a call can take a few seconds. With ``recognize_liveness=False`` it always takes a fresh
+        look and never waits for a head turn, so a photo can be recognised too: call
+        ``verify_live`` before trusting the answer.
         """
-        if self._thread is not None:
+        if self._thread is not None and self.recognize_liveness:
             with self._lock:
-                latest = self._latest
-            if latest is not None or self.recognize_liveness:
-                return latest
-        return self._snapshot()
+                return self._latest
+        return self._snapshot()  # quick without a head turn, and never names who just left
 
     def verify_live(self, person: Person, timeout_s: float = VERIFY_TIMEOUT_S) -> bool:
         """Watch the camera until ``person`` turns their head; False if they do not in time.
 
-        Ask them to turn their head first. Works while ``start()`` is running.
+        Ask them to turn their head first. Works while ``start()`` is running. Someone who passed is
+        trusted until they leave, so ``timeout_s=0`` tells whether asking is needed at all.
         """
+        self._expire_verification(time.monotonic())
+        if self._verified_id == person.id:
+            return True
         live = HeadTurnLiveness()
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
@@ -440,7 +448,9 @@ class Identity:
             face = self._face_evidence(obs)
             if obs is None or face is None or face.person_id != person.id:
                 continue
-            if live.update(obs.yaw, time.monotonic()):
+            now = time.monotonic()
+            if live.update(obs.yaw, now):
+                self._verified_id, self._verified_seen = person.id, now
                 return True
         return False
 
