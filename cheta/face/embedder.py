@@ -15,6 +15,7 @@ from cheta.models import download_model
 Frame = NDArray[np.uint8]
 MIN_DETECTION_SCORE = 0.85
 MIN_FACE_SIZE = 80  # pixels, shortest side of the detected box
+MAX_DETECT_SIDE = 640  # detection cost grows with pixels; a Pi needs 0.5 s for a 1280x720 frame
 
 
 @dataclass(frozen=True)
@@ -64,15 +65,23 @@ class SFaceEmbedder:
     def __init__(self, yunet_path: str | Path | None = None, sface_path: str | Path | None = None):
         self._yunet_path = str(yunet_path or download_model("yunet"))
         self._sface_path = str(sface_path or download_model("sface"))
-        self._detector = cv2.FaceDetectorYN.create(self._yunet_path, "", (320, 320))
+        self._detector = cv2.FaceDetectorYN.create(
+            self._yunet_path, "", (320, 320), score_threshold=MIN_DETECTION_SCORE
+        )
         self._recognizer = cv2.FaceRecognizerSF.create(self._sface_path, "")
 
     def observe(self, frame: Frame) -> FaceObservation | None:
         h, w = frame.shape[:2]
-        self._detector.setInputSize((w, h))
-        _, detected = self._detector.detect(frame)
+        scale = min(1.0, MAX_DETECT_SIDE / max(h, w))
+        small = frame
+        if scale < 1.0:
+            size = (round(w * scale), round(h * scale))
+            small = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+        self._detector.setInputSize((small.shape[1], small.shape[0]))
+        _, detected = self._detector.detect(small)
         if detected is None:
             return None
+        detected[:, :14] /= scale  # box and landmarks in full-frame pixels; column 14 is the score
         faces: list[NDArray[np.float32]] = list(detected)
         good = [
             f for f in faces if f[14] >= MIN_DETECTION_SCORE and min(f[2], f[3]) >= MIN_FACE_SIZE

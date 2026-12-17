@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Faces are detected on a copy of the frame at most 640 pixels wide, then recognised at full
+  resolution. On a Reachy Mini Wireless this halves the time per frame (about 0.75 s to 0.37 s), so
+  the head-turn check sees enough frames.
+- Faces scoring 0.85 to 0.9 are no longer dropped: OpenCV's own 0.9 cutoff was overriding cheta's.
+
 ## 0.2.0
 
 Much lighter install: torch, speechbrain and sentence-transformers are gone.
