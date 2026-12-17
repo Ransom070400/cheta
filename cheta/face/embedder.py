@@ -76,13 +76,15 @@ class SFaceEmbedder:
         small = frame
         if scale < 1.0:
             size = (round(w * scale), round(h * scale))
-            small = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+            resized = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+            small = np.asarray(resized, dtype=np.uint8)
         self._detector.setInputSize((small.shape[1], small.shape[0]))
         _, detected = self._detector.detect(small)
         if detected is None:
             return None
-        detected[:, :14] /= scale  # box and landmarks in full-frame pixels; column 14 is the score
-        faces: list[NDArray[np.float32]] = list(detected)
+        rows = np.asarray(detected, dtype=np.float32)
+        rows[:, :14] /= scale  # box and landmarks in full-frame pixels; column 14 is the score
+        faces: list[NDArray[np.float32]] = list(rows)
         good = [
             f for f in faces if f[14] >= MIN_DETECTION_SCORE and min(f[2], f[3]) >= MIN_FACE_SIZE
         ]
