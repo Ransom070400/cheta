@@ -49,6 +49,7 @@ VOICE_BUFFER_S = 4.0  # ... and identify from the most recent this many seconds
 VOICE_TTL_S = 8.0  # voice evidence older than this is ignored
 SNAPSHOT_NO_FACE_S = 1.0  # one-shot who_is_here gives up if no known face appears by then
 PROMPT_EVERY_S = 10.0
+VERIFY_TIMEOUT_S = 15.0
 
 log = logging.getLogger(__name__)
 PersonCallback = Callable[[Person], None]
@@ -77,6 +78,8 @@ class Identity:
         arrive_frames: int = ARRIVE_FRAMES,
         absence_seconds: float = ABSENCE_SECONDS,
         liveness: bool = True,
+        recognize_liveness: bool | None = None,
+        interval_s: float | None = None,
         listen_voice: bool = False,
         on_prompt: Callable[[str], None] | None = None,
         robot: Any | None = None,
@@ -98,6 +101,9 @@ class Identity:
             raise ValueError("single_modality_factor must be in (0, 1]")
         self.single_modality_factor = single_modality_factor
         self.liveness = liveness
+        # Recognition can skip the head turn that enrolment needs; see verify_live().
+        self.recognize_liveness = liveness if recognize_liveness is None else recognize_liveness
+        self._interval_s = interval_s
         self.listen_voice = listen_voice
         self._on_prompt = on_prompt
         self._audio = audio_source
@@ -116,6 +122,7 @@ class Identity:
         self._voice_thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
+        self._embedder_lock = threading.Lock()  # OpenCV detectors are not thread-safe
         self._robot = robot
         self._embedder = face_embedder
         self._source = frame_source
@@ -175,7 +182,8 @@ class Identity:
         frame = self._get_source().read()
         if frame is None:
             return None
-        obs = self._get_embedder().observe(frame)
+        with self._embedder_lock:
+            obs = self._get_embedder().observe(frame)
         del frame  # never keep raw images
         return obs
 
@@ -336,7 +344,7 @@ class Identity:
         """Update liveness state; return True if ``face`` may be trusted as a live person."""
         if face is None or obs is None:
             return False
-        if not self.liveness or face.person_id == self._verified_id:
+        if not self.recognize_liveness or face.person_id == self._verified_id:
             if face.person_id == self._verified_id:
                 self._verified_seen = now
             return True
@@ -378,9 +386,8 @@ class Identity:
     def _snapshot(self) -> Person | None:
         """One-shot recognition: look until a live, known face is confirmed or time runs out.
 
-        Without liveness this inspects a single frame. With liveness it keeps watching: it gives up
-        after ``SNAPSHOT_NO_FACE_S`` if no known face appears, or after the liveness window if a
-        known face never turns its head (which is what a photo does).
+        It gives up after ``SNAPSHOT_NO_FACE_S`` if no known face appears, or, with liveness, after
+        the liveness window if a known face never turns its head (which is what a photo does).
         """
         start = time.monotonic()
         seen_known = False
@@ -390,8 +397,6 @@ class Identity:
             person = self._decide(obs, now)
             if person is not None:
                 return person
-            if not self.liveness:
-                return None
             seen_known = seen_known or self._face_evidence(obs) is not None
             limit = self._live.window_s if seen_known else SNAPSHOT_NO_FACE_S
             if now - start > limit:
@@ -413,12 +418,31 @@ class Identity:
 
         While ``start()`` is running this returns the person currently tracked. Otherwise it
         watches the camera for a moment; with liveness on, the person must turn their head, so
-        a call can take a few seconds.
+        a call can take a few seconds. With ``recognize_liveness=False`` it never waits for a head
+        turn, so a photo can be recognised too: call ``verify_live`` before trusting the answer.
         """
         if self._thread is not None:
             with self._lock:
-                return self._latest
+                latest = self._latest
+            if latest is not None or self.recognize_liveness:
+                return latest
         return self._snapshot()
+
+    def verify_live(self, person: Person, timeout_s: float = VERIFY_TIMEOUT_S) -> bool:
+        """Watch the camera until ``person`` turns their head; False if they do not in time.
+
+        Ask them to turn their head first. Works while ``start()`` is running.
+        """
+        live = HeadTurnLiveness()
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            obs = self._observe()
+            face = self._face_evidence(obs)
+            if obs is None or face is None or face.person_id != person.id:
+                continue
+            if live.update(obs.yaw, time.monotonic()):
+                return True
+        return False
 
     # -- events ------------------------------------------------------------------------------
 
@@ -446,7 +470,7 @@ class Identity:
                 self._latest = self._tracker.current
             for kind, who in events:
                 self._fire(kind, who)
-            self._stop.wait(LOOP_INTERVAL_S)
+            self._stop.wait(LOOP_INTERVAL_S if self._interval_s is None else self._interval_s)
 
     def start(self) -> None:
         """Start background recognition and arrival/left events."""

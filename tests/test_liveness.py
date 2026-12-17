@@ -309,3 +309,22 @@ def test_listener_thread_feeds_fusion(store: Store, monkeypatch: pytest.MonkeyPa
         assert who is not None and who.confidence > 0.99  # face + voice together
     finally:
         idt.stop()
+
+
+def test_recognition_can_skip_the_head_turn_that_verify_live_still_needs(store: Store) -> None:
+    enrolled(store)
+    photo = make(store, PHOTO, recognize_liveness=False)
+    who = photo.who_is_here()
+    assert who is not None
+    assert photo.liveness  # enrolment still needs the turn
+    assert not photo.verify_live(who, timeout_s=0.2)
+
+    person = make(store, TURNING, recognize_liveness=False)
+    assert person.verify_live(who, timeout_s=5)
+
+
+def test_verify_live_ignores_a_head_turn_by_someone_else(store: Store) -> None:
+    enrolled(store)
+    idt = make(store, TURNING, recognize_liveness=False)
+    other = store.add_person("Other", consent=True)
+    assert not idt.verify_live(other, timeout_s=0.2)

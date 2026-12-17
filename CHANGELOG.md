@@ -6,6 +6,11 @@
   resolution. On a Reachy Mini Wireless this halves the time per frame (about 0.75 s to 0.37 s), so
   the head-turn check sees enough frames.
 - Faces scoring 0.85 to 0.9 are no longer dropped: OpenCV's own 0.9 cutoff was overriding cheta's.
+- `Identity(recognize_liveness=False)` recognises people at once, without a head turn. A photo is
+  recognised too, so call the new `verify_live(person)` before sharing anything private. Enrolment
+  still needs the head turn.
+- `Identity(interval_s=...)` sets the pause between background looks, to save CPU.
+- Without liveness, `who_is_here()` looks for up to a second instead of at a single frame.
 
 ## 0.2.0
 
