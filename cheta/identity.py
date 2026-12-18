@@ -19,7 +19,7 @@ from cheta.fusion import SINGLE_MODALITY_FACTOR, Evidence, fuse
 from cheta.liveness import CHALLENGE, HeadTurnLiveness
 from cheta.memory import BgeEmbedder, Memory, TextEmbedder
 from cheta.person import Person
-from cheta.presence import ABSENCE_SECONDS, ARRIVE_FRAMES, PresenceTracker
+from cheta.presence import ABSENCE_SECONDS, ARRIVE_FRAMES, GroupTracker, PresenceTracker
 from cheta.robot import ReachyAudioSource, ReachyFrameSource, connect_robot
 from cheta.storage import Store
 from cheta.voice import (
@@ -50,10 +50,16 @@ VOICE_TTL_S = 8.0  # voice evidence older than this is ignored
 SNAPSHOT_FRESH_LOOK_S = 2.0  # about four looks on a Raspberry Pi
 SNAPSHOT_NO_FACE_S = 1.0  # one-shot who_is_here gives up if no known face appears by then
 PROMPT_EVERY_S = 10.0
+FACING_YAW = 0.2  # landmark jitter is about 0.07; a clear head turn is 0.3 or more
+FACING_MAX_AGE_S = 3.0
 VERIFY_TIMEOUT_S = 15.0
 
 log = logging.getLogger(__name__)
 PersonCallback = Callable[[Person], None]
+
+
+def _same(face: Evidence, voice: Evidence | None) -> bool:
+    return voice is not None and voice.person_id == face.person_id
 
 
 class EnrollmentError(RuntimeError):
@@ -118,7 +124,9 @@ class Identity:
         self._arrive_frames = arrive_frames
         self._absence_seconds = absence_seconds
         self._tracker = PresenceTracker(arrive_frames, absence_seconds)
+        self._group = GroupTracker(arrive_frames, absence_seconds)
         self._latest: Person | None = None
+        self._facing: tuple[Person | None, float] = (None, float("-inf"))
         self._thread: threading.Thread | None = None
         self._voice_thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -187,6 +195,20 @@ class Identity:
             obs = self._get_embedder().observe(frame)
         del frame  # never keep raw images
         return obs
+
+    def _observe_all(self) -> list[FaceObservation]:
+        """Like ``_observe``, for every face in view if the embedder can tell them apart."""
+        observe_all = getattr(self._get_embedder(), "observe_all", None)
+        if observe_all is None:
+            obs = self._observe()
+            return [] if obs is None else [obs]
+        frame = self._get_source().read()
+        if frame is None:
+            return []
+        with self._embedder_lock:
+            seen: list[FaceObservation] = observe_all(frame)
+        del frame  # never keep raw images
+        return seen
 
     # -- enrollment --------------------------------------------------------------------------
 
@@ -384,12 +406,65 @@ class Identity:
                 self._face_center = (obs.center, time.monotonic())
         return self._person(*fused) if fused else None
 
+    def _recognise_all(self, seen: list[FaceObservation], now: float) -> list[Person]:
+        """Everyone recognised in one look, nearest first. Used when no head turn is needed."""
+        self._expire_verification(now)
+        voice = self._fresh_voice(now)
+        people: dict[str, Person] = {}
+        for obs in seen:
+            face = self._face_evidence(obs)
+            if face is None or face.person_id in people:
+                continue
+            if face.person_id == self._verified_id:
+                self._verified_seen = now
+            # With several people in view, the voice may belong to any of them.
+            heard = voice if len(seen) == 1 or _same(face, voice) else None
+            fused = fuse(face, heard, self.single_modality_factor)
+            person = self._person(*fused) if fused else None
+            if person is None:
+                continue
+            if not people and obs.center is not None:
+                with self._lock:
+                    self._face_center = (obs.center, time.monotonic())
+            people[person.id] = person
+        if voice is not None and not seen:
+            # Voice alone only keeps someone present while they speak off-camera.
+            if any(known.id == voice.person_id for known in self._group.current):
+                fused = fuse(None, voice, self.single_modality_factor)
+                person = self._person(*fused) if fused else None
+                if person is not None:
+                    people[person.id] = person
+        return list(people.values())
+
+    def people_here(self) -> list[Person]:
+        """Take a fresh look and return everyone recognised, nearest first.
+
+        Needs ``recognize_liveness=False``; otherwise at most the one verified person is returned.
+        """
+        if self.recognize_liveness:
+            person = self.who_is_here()
+            return [] if person is None else [person]
+        start = time.monotonic()
+        while True:
+            now = time.monotonic()
+            people = self._recognise_all(self._observe_all(), now)
+            if people or now - start > SNAPSHOT_FRESH_LOOK_S:
+                return people
+
+    def facing(self) -> Person | None:
+        """Return the known person who is alone in view and facing the camera, while running.
+
+        Tells an app that speech is probably meant for it. Needs ``recognize_liveness=False``.
+        """
+        with self._lock:
+            person, seen_at = self._facing
+        return person if time.monotonic() - seen_at <= FACING_MAX_AGE_S else None
+
     def _snapshot(self) -> Person | None:
         """One-shot recognition: look until a live, known face is confirmed or time runs out.
 
-        Without liveness it gives up after ``SNAPSHOT_FRESH_LOOK_S``. With liveness it gives up
-        after ``SNAPSHOT_NO_FACE_S`` if no known face appears, or after the liveness window if a
-        known face never turns its head (which is what a photo does).
+        It gives up after ``SNAPSHOT_NO_FACE_S`` if no known face appears, or after the liveness
+        window if a known face never turns its head (which is what a photo does).
         """
         start = time.monotonic()
         seen_known = False
@@ -400,10 +475,7 @@ class Identity:
             if person is not None:
                 return person
             seen_known = seen_known or self._face_evidence(obs) is not None
-            if not self.recognize_liveness:
-                limit = SNAPSHOT_FRESH_LOOK_S
-            else:
-                limit = self._live.window_s if seen_known else SNAPSHOT_NO_FACE_S
+            limit = self._live.window_s if seen_known else SNAPSHOT_NO_FACE_S
             if now - start > limit:
                 return None
 
@@ -427,10 +499,12 @@ class Identity:
         look and never waits for a head turn, so a photo can be recognised too: call
         ``verify_live`` before trusting the answer.
         """
-        if self._thread is not None and self.recognize_liveness:
+        if not self.recognize_liveness:  # quick, and never names someone who just left
+            return next(iter(self.people_here()), None)
+        if self._thread is not None:
             with self._lock:
                 return self._latest
-        return self._snapshot()  # quick without a head turn, and never names who just left
+        return self._snapshot()
 
     def verify_live(self, person: Person, timeout_s: float = VERIFY_TIMEOUT_S) -> bool:
         """Watch the camera until ``person`` turns their head; False if they do not in time.
@@ -444,14 +518,14 @@ class Identity:
         live = HeadTurnLiveness()
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
-            obs = self._observe()
-            face = self._face_evidence(obs)
-            if obs is None or face is None or face.person_id != person.id:
-                continue
-            now = time.monotonic()
-            if live.update(obs.yaw, now):
-                self._verified_id, self._verified_seen = person.id, now
-                return True
+            for obs in self._observe_all():
+                face = self._face_evidence(obs)
+                if face is None or face.person_id != person.id:
+                    continue
+                now = time.monotonic()
+                if live.update(obs.yaw, now):
+                    self._verified_id, self._verified_seen = person.id, now
+                    return True
         return False
 
     # -- events ------------------------------------------------------------------------------
@@ -474,10 +548,21 @@ class Identity:
     def _loop(self) -> None:
         while not self._stop.is_set():
             now = time.monotonic()
-            person = self._decide(self._observe(), now)
-            with self._lock:
-                events = self._tracker.update(person, now)
-                self._latest = self._tracker.current
+            if self.recognize_liveness:
+                person = self._decide(self._observe(), now)
+                with self._lock:
+                    events = self._tracker.update(person, now)
+                    self._latest = self._tracker.current
+            else:
+                seen = self._observe_all()
+                people = self._recognise_all(seen, now)
+                alone = people[0] if len(seen) == 1 and people else None
+                with self._lock:
+                    events = self._group.update(people, now)
+                    self._facing = (
+                        alone if alone and abs(seen[0].yaw) <= FACING_YAW else None,
+                        time.monotonic(),
+                    )
             for kind, who in events:
                 self._fire(kind, who)
             self._stop.wait(LOOP_INTERVAL_S if self._interval_s is None else self._interval_s)
@@ -489,6 +574,7 @@ class Identity:
         self._gallery = None
         self._voice_gallery = None
         self._tracker = PresenceTracker(self._arrive_frames, self._absence_seconds)
+        self._group = GroupTracker(self._arrive_frames, self._absence_seconds)
         self._live.reset()
         self._live_for = self._verified_id = None
         self._voice_evidence = None
@@ -513,6 +599,7 @@ class Identity:
         self._thread = None
         with self._lock:
             self._latest = None
+            self._facing = (None, float("-inf"))
 
     # -- memory ------------------------------------------------------------------------------
 

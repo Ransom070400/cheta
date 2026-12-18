@@ -63,3 +63,17 @@ def test_detector_uses_our_score_cutoff_not_opencvs(fakes: dict[str, Any]) -> No
     embedder.SFaceEmbedder(Path("yunet"), Path("sface"))
 
     assert fakes["score_threshold"] == embedder.MIN_DETECTION_SCORE
+
+
+def test_every_face_is_described_nearest_first_but_observe_wants_exactly_one(
+    fakes: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = np.zeros((2, 15), dtype=np.float32)
+    rows[0, :4], rows[1, :4] = (0, 0, 90, 90), (200, 0, 200, 200)
+    rows[:, 14] = 0.9
+    monkeypatch.setattr(fakes["detector"], "detect", lambda image: (2, rows.copy()))
+    face = embedder.SFaceEmbedder(Path("yunet"), Path("sface"))
+    frame = np.zeros((360, 640, 3), dtype=np.uint8)
+
+    assert [obs.center for obs in face.observe_all(frame)] == [(300, 100), (45, 45)]
+    assert face.observe(frame) is None

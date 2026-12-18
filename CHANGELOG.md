@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Several people in view are recognised at once with `Identity(recognize_liveness=False)`. Before,
+  two faces in view meant nobody was recognised. Arrived and left events fire for each person, and
+  the new `people_here()` returns everyone, nearest first. Enrolment still needs exactly one face.
+- `facing()` returns the known person who is alone in view and facing the camera, so an app can
+  tell that speech is probably meant for it.
+
 ## 0.3.0
 
 - Faces are detected on a copy of the frame at most 640 pixels wide, then recognised at full

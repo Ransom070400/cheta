@@ -46,3 +46,39 @@ class PresenceTracker:
                 out.append(("left", self.current))
                 self.current = None
         return out
+
+
+class GroupTracker:
+    """Arrived/left events for several people at once, with one ``PresenceTracker`` each."""
+
+    def __init__(
+        self, arrive_frames: int = ARRIVE_FRAMES, absence_seconds: float = ABSENCE_SECONDS
+    ) -> None:
+        self._arrive_frames = arrive_frames
+        self._absence_seconds = absence_seconds
+        self._trackers: dict[str, PresenceTracker] = {}
+
+    @property
+    def current(self) -> list[Person]:
+        """Everyone who has arrived and not left."""
+        return [t.current for t in self._trackers.values() if t.current is not None]
+
+    def update(self, people: list[Person], now: float) -> list[tuple[str, Person]]:
+        """Feed everyone recognised in one look; returns new (kind, person) events."""
+        seen = {person.id: person for person in people}
+        for person_id in seen:
+            if person_id not in self._trackers:
+                self._trackers[person_id] = PresenceTracker(
+                    self._arrive_frames, self._absence_seconds
+                )
+        events = [
+            event
+            for person_id, tracker in self._trackers.items()
+            for event in tracker.update(seen.get(person_id), now)
+        ]
+        self._trackers = {
+            person_id: tracker
+            for person_id, tracker in self._trackers.items()
+            if person_id in seen or tracker.current is not None
+        }
+        return events

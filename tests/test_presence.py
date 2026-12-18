@@ -1,5 +1,5 @@
 from cheta.person import Person
-from cheta.presence import PresenceTracker
+from cheta.presence import GroupTracker, PresenceTracker
 
 A, B = Person("a", "Ann", 0.9), Person("b", "Bob", 0.8)
 
@@ -34,3 +34,11 @@ def test_switch_person_emits_left_then_arrived() -> None:
     t = PresenceTracker(arrive_frames=1)
     t.update(A, 0.0)
     assert kinds(t.update(B, 0.1)) == [("left", "Ann"), ("arrived", "Bob")]
+
+
+def test_group_tracks_people_independently() -> None:
+    t = GroupTracker(arrive_frames=1, absence_seconds=3.0)
+    assert kinds(t.update([A, B], 0.0)) == [("arrived", "Ann"), ("arrived", "Bob")]
+    assert t.update([B], 2.0) == []
+    assert kinds(t.update([B], 3.5)) == [("left", "Ann")]
+    assert t.current == [B]
