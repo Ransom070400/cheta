@@ -1,5 +1,6 @@
 """Recognising several people at once, which needs no head turn."""
 
+import threading
 import time
 
 import pytest
@@ -93,3 +94,16 @@ def test_facing_means_alone_known_and_looking(
     finally:
         identity.stop()
     assert identity.facing() is None
+
+
+def test_second_look_comes_at_once(crowd: tuple[Identity, CrowdEmbedder]) -> None:
+    identity, embedder = crowd
+    identity._interval_s = 30.0
+    embedder.faces = [FaceObservation(ANN, 0.0)]
+    arrived = threading.Event()
+    identity.on_person_arrived(lambda _person: arrived.set())
+    identity.start()
+    try:
+        assert arrived.wait(3)
+    finally:
+        identity.stop()

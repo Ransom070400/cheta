@@ -174,6 +174,15 @@ class Store:
         return [Person(id=r[0], name=r[1]) for r in rows]
 
     @_locked
+    def rename_person(self, person_id: str, name: str) -> None:
+        """Change what a person is called."""
+        name = name.strip()
+        if not name:
+            raise ValueError("name must not be empty")
+        with self._db:
+            self._db.execute("UPDATE person SET name = ? WHERE id = ?", (name, person_id))
+
+    @_locked
     def delete_person(self, person_id: str) -> None:
         """Hard-delete a person and all their biometrics."""
         with self._db:
@@ -236,6 +245,13 @@ class Store:
             (person_id,),
         ).fetchall()
         return [self._memory(r) for r in rows]
+
+    @_locked
+    def delete_memory(self, memory_id: int) -> None:
+        """Hard-delete one memory."""
+        with self._db:
+            self._db.execute("DELETE FROM memory WHERE id = ?", (memory_id,))
+        self._db.execute("VACUUM")  # as in delete_person
 
     @_locked
     def purge_expired(self, now: float | None = None) -> int:

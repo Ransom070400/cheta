@@ -565,7 +565,8 @@ class Identity:
                     )
             for kind, who in events:
                 self._fire(kind, who)
-            self._stop.wait(LOOP_INTERVAL_S if self._interval_s is None else self._interval_s)
+            hurry = self._interval_s is None or self._group.undecided
+            self._stop.wait(LOOP_INTERVAL_S if hurry else self._interval_s)
 
     def start(self) -> None:
         """Start background recognition and arrival/left events."""

@@ -121,3 +121,18 @@ def test_memory_embedding_wrong_key_fails(tmp_path: Path, key: bytes) -> None:
     s2 = Store(tmp_path, "app", key=Fernet.generate_key())
     with pytest.raises(InvalidToken):
         s2.search_memories(pid, rand_emb(1, 384), k=1)
+
+
+def test_rename_and_delete_one_memory(store: Store) -> None:
+    person_id = _person(store)
+    vector = np.ones(384, dtype=np.float32)
+    wrong = store.add_memory(person_id, "Likes tea", vector)
+    store.add_memory(person_id, "Likes coffee", vector)
+
+    store.rename_person(person_id, " Dee ")
+    store.delete_memory(wrong)
+
+    assert [p.name for p in store.list_people()] == ["Dee"]
+    assert [m.text for m in store.list_memories(person_id)] == ["Likes coffee"]
+    with pytest.raises(ValueError):
+        store.rename_person(person_id, " ")

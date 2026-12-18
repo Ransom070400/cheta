@@ -63,6 +63,11 @@ class GroupTracker:
         """Everyone who has arrived and not left."""
         return [t.current for t in self._trackers.values() if t.current is not None]
 
+    @property
+    def undecided(self) -> bool:
+        """Whether someone was recognised who needs another look to count as arrived."""
+        return any(t.current is None for t in self._trackers.values())
+
     def update(self, people: list[Person], now: float) -> list[tuple[str, Person]]:
         """Feed everyone recognised in one look; returns new (kind, person) events."""
         seen = {person.id: person for person in people}

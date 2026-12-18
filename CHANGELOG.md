@@ -7,6 +7,9 @@
   the new `people_here()` returns everyone, nearest first. Enrolment still needs exactly one face.
 - `facing()` returns the known person who is alone in view and facing the camera, so an app can
   tell that speech is probably meant for it.
+- `store.rename_person()` and `store.delete_memory()`, for apps that let people correct what is saved.
+- With a long `interval_s`, someone recognised for the first time gets a second look at once instead
+  of after the pause, so they count as arrived sooner.
 
 ## 0.3.0
 
