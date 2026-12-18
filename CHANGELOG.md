@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - Several people in view are recognised at once with `Identity(recognize_liveness=False)`. Before,
   two faces in view meant nobody was recognised. Arrived and left events fire for each person, and

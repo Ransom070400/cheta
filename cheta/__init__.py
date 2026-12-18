@@ -4,6 +4,6 @@ from cheta.identity import Identity
 from cheta.memory import Memory
 from cheta.person import Person
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = ["Identity", "Memory", "Person", "__version__"]
